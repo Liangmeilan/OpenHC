@@ -11,8 +11,6 @@ val localProperties = Properties().apply {
     if (file.isFile) file.inputStream().use { load(it) }
 }
 
-// 发布签名：密钥不进仓库。环境变量 OPENHC_SIGNING 或 local.properties 里的 openhc.signing 指向一份配置文件
-// （storeFile、storePassword、keyAlias、keyPassword）；都没有时正式包不签名，调试包照常用调试密钥。
 val signingProperties: Properties? = (
     providers.environmentVariable("OPENHC_SIGNING").orNull
         ?: localProperties.getProperty("openhc.signing")
@@ -20,8 +18,6 @@ val signingProperties: Properties? = (
     ?.takeIf { it.isNotBlank() }
     ?.let { path -> Properties().apply { file(path).inputStream().use { load(it) } } }
 
-// 连接参数（openhc-identity.json，格式见 docs/identity.example.json）：不进仓库，构建时从本机目录打进 assets。
-// 环境变量 OPENHC_IDENTITY_DIR 优先，其次 local.properties 的 openhc.identity.dir；都没有就不打包，装上后首页提示缺少。
 val identityFileName = "openhc-identity.json"
 val identityDir: File? = (
     providers.environmentVariable("OPENHC_IDENTITY_DIR").orNull
@@ -38,15 +34,21 @@ val identityDir: File? = (
 
 android {
     namespace = "io.github.gcbond.openhc"
+    // 保持当前的编译SDK
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
         applicationId = "io.github.gcbond.openhc"
-        minSdk = libs.versions.minSdk.get().toInt()
+        
+        // 🔥 【修改点 1】强制写死最低支持 Android 4.4.2 (API 19)
+        minSdk = 19 
+        
         targetSdk = libs.versions.targetSdk.get().toInt()
-        // versionCode = 主版本 × 10000 + 次版本 × 100 + 补丁号。
         versionCode = 300
         versionName = "0.3.0"
+        
+        // 🔥 【修改点 2】开启多 Dex 支持，安卓 4.4 方法数超标会报解析错误
+        multiDexEnabled = true
     }
 
     sourceSets {
@@ -68,7 +70,6 @@ android {
 
     buildTypes {
         release {
-            // 代码压缩等协议层稳定后再开；开之前要先补齐保留规则。
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
         }
@@ -77,6 +78,8 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+        // 🔥 【修改点 3】开启脱糖，让老系统支持 Java 8 的新语法
+        isCoreLibraryDesugaringEnabled = true
     }
 
     buildFeatures {
@@ -86,20 +89,24 @@ android {
 
     packaging {
         resources {
-            // BouncyCastle（core:auth 用）和 jspecify 都带了这份 OSGi 清单，打包时重名；安卓用不到 OSGi 清单。
             excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+        }
+        // 🔥 【修改点 4】解决老系统解压 native 库失败导致的“解析错误”
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
 }
 
 dependencies {
+    // 🔥 【修改点 5】添加脱糖核心库和多 Dex 库
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
+    implementation("androidx.multidex:multidex:2.0.1")
+
     implementation(project(":core:common"))
-    // 会话编排：把四个协议层串成一次有线连接，执行器用 java.net，安卓上直接用。
     implementation(project(":core:session"))
     implementation(project(":platform"))
-    // 连接状态用 StateFlow 交给界面。
     implementation(libs.kotlinx.coroutines.core)
-    // 无线连接页显示配对二维码（Apache-2.0）。
     implementation(libs.zxing.core)
 
     implementation(platform(libs.androidx.compose.bom))
