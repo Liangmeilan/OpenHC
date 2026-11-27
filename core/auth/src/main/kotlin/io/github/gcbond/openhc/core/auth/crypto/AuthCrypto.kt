@@ -3,12 +3,17 @@ package io.github.gcbond.openhc.core.auth.crypto
 import org.bouncycastle.math.ec.rfc7748.X25519
 import org.bouncycastle.math.ec.rfc8032.Ed25519
 import java.math.BigInteger
-import java.security.GeneralSecurityException
 import java.security.MessageDigest
-import javax.crypto.Cipher
 import javax.crypto.Mac
-import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+
+// 新增的 BouncyCastle 导入
+import org.bouncycastle.crypto.InvalidCipherTextException
+import org.bouncycastle.crypto.engines.AESEngine
+import org.bouncycastle.crypto.modes.GCMBlockCipher
+import org.bouncycastle.crypto.modes.GCMModeCipher
+import org.bouncycastle.crypto.params.AEADParameters
+import org.bouncycastle.crypto.params.KeyParameter
 
 /*
  * 认证用到的密码原语。散列、HMAC、AES-GCM 和模幂走 JDK（安卓 6.0 都有）；
@@ -55,27 +60,38 @@ internal object Hkdf {
     }
 }
 
-/** AES-GCM，标签 16 字节，输出 = 密文 || 标签。 */
+/** AES-GCM，标签 16 字节，输出 = 密文 || 标签。使用 BouncyCastle 轻量级实现以兼容 Android 4.4 */
 internal object AesGcm {
     const val TAG_LENGTH = 16
 
     fun encrypt(key: ByteArray, nonce: ByteArray, aad: ByteArray, plain: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_LENGTH * 8, nonce))
-        if (aad.isNotEmpty()) cipher.updateAAD(aad)
-        return cipher.doFinal(plain)
+        val cipher: GCMModeCipher = GCMBlockCipher.newInstance(AESEngine.newInstance())
+        val params = AEADParameters(KeyParameter(key), TAG_LENGTH * 8, nonce, if (aad.isEmpty()) null else aad)
+        cipher.init(true, params)
+        
+        val out = ByteArray(cipher.getOutputSize(plain.size))
+        var len = cipher.processBytes(plain, 0, plain.size, out, 0)
+        len += cipher.doFinal(out, len)
+        return out.copyOf(len)
     }
 
     /** 解密并校验标签；标签不对或参数非法返回 null。 */
     fun decrypt(key: ByteArray, nonce: ByteArray, aad: ByteArray, cipherAndTag: ByteArray): ByteArray? {
         if (key.size != 16 && key.size != 24 && key.size != 32) return null
         if (nonce.isEmpty() || cipherAndTag.size < TAG_LENGTH) return null
+        
         return try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_LENGTH * 8, nonce))
-            if (aad.isNotEmpty()) cipher.updateAAD(aad)
-            cipher.doFinal(cipherAndTag)
-        } catch (e: GeneralSecurityException) {
+            val cipher: GCMModeCipher = GCMBlockCipher.newInstance(AESEngine.newInstance())
+            val params = AEADParameters(KeyParameter(key), TAG_LENGTH * 8, nonce, if (aad.isEmpty()) null else aad)
+            cipher.init(false, params)
+            
+            val out = ByteArray(cipher.getOutputSize(cipherAndTag.size))
+            var len = cipher.processBytes(cipherAndTag, 0, cipherAndTag.size, out, 0)
+            len += cipher.doFinal(out, len)
+            out.copyOf(len)
+        } catch (e: InvalidCipherTextException) {
+            null
+        } catch (e: Exception) {
             null
         }
     }
